@@ -300,7 +300,7 @@
                     <label class="block bg-slate-900/90 border border-white/10 rounded-xl px-3 py-2">
                         <span class="flex items-center justify-between text-xs">
                             <span class="font-bold text-slate-200">Floor friction</span>
-                            <span id="floor-friction-value" class="mono-num text-amber-300">0.55</span>
+                            <span id="floor-friction-value" class="mono-num text-amber-300">0.50</span>
                         </span>
                         <input id="floor-friction-slider" type="range" min="0.01" max="1.2" step="0.01" class="w-full mt-1.5 accent-amber-400">
                         <span class="flex justify-between text-[9px] text-slate-500 leading-none">
@@ -311,7 +311,7 @@
                     <label class="block bg-slate-900/90 border border-white/10 rounded-xl px-3 py-2">
                         <span class="flex items-center justify-between text-xs">
                             <span class="font-bold text-slate-200">Dice friction</span>
-                            <span id="dice-friction-value" class="mono-num text-amber-300">0.25</span>
+                            <span id="dice-friction-value" class="mono-num text-amber-300">0.30</span>
                         </span>
                         <input id="dice-friction-slider" type="range" min="0.01" max="1.0" step="0.01" class="w-full mt-1.5 accent-amber-400">
                         <span class="flex justify-between text-[9px] text-slate-500 leading-none">
@@ -501,21 +501,6 @@
             return tex;
         }
 
-        function createRedGlowSpriteTexture() {
-            const canvas = document.createElement('canvas');
-            canvas.width = 128;
-            canvas.height = 128;
-            const ctx = canvas.getContext('2d');
-            const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
-            grad.addColorStop(0, 'rgba(255, 60, 60, 0.95)');
-            grad.addColorStop(0.45, 'rgba(239, 68, 68, 0.45)');
-            grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
-            ctx.fillStyle = grad;
-            ctx.fillRect(0, 0, 128, 128);
-            return new THREE.CanvasTexture(canvas);
-        }
-
-        const redGlowTexture = createRedGlowSpriteTexture();
 
         /**************************************************************
          * 3. POLYHEDRAL DICE DEFINITIONS & GEOMETRY/PHYSICS BUILDERS
@@ -570,12 +555,13 @@
             }
         };
 
+        // A locked die turns into a red die with white markings, matching the red chip in the top bar
         const LOCKED_PALETTE = {
-            c0: '#fff1f2',
-            c1: '#fecdd3',
-            c2: '#ef4444',
-            border: '#dc2626',
-            text: '#991b1b'
+            c0: '#ef4444',
+            c1: '#dc2626',
+            c2: '#b91c1c',
+            border: '#991b1b',
+            text: '#fff1f2'
         };
 
         /**
@@ -623,7 +609,7 @@
 
                     ctx.beginPath();
                     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                    ctx.fillStyle = lockedMode ? '#b91c1c' : (faceValue === 1 ? '#dc2626' : pal.text);
+                    ctx.fillStyle = lockedMode ? pal.text : (faceValue === 1 ? '#dc2626' : pal.text);
                     ctx.fill();
                 });
 
@@ -682,8 +668,8 @@
 
                 const textY = polySides === 3 ? cy + size * 0.04 : cy;
 
-                // Subtle highlight/shadow
-                ctx.fillStyle = 'rgba(255,255,255,0.6)';
+                // Subtle highlight/shadow (a dark drop shadow for the white numerals on a locked die)
+                ctx.fillStyle = lockedMode ? 'rgba(0,0,0,0.3)' : 'rgba(255,255,255,0.6)';
                 ctx.fillText(numStr, cx, textY + 2);
 
                 ctx.fillStyle = pal.text;
@@ -996,9 +982,7 @@
                         map: texPair.locked,
                         roughness: 0.32,
                         metalness: 0.1,
-                        specularIntensity: DICE_SPECULAR,
-                        emissive: new THREE.Color(0xdc2626),
-                        emissiveIntensity: 0.55
+                        specularIntensity: DICE_SPECULAR
                     }));
                 });
 
@@ -1204,9 +1188,7 @@
                     map: texPair.locked,
                     roughness: 0.32,
                     metalness: 0.12,
-                    specularIntensity: DICE_SPECULAR,
-                    emissive: new THREE.Color(0xdc2626),
-                    emissiveIntensity: 0.55
+                    specularIntensity: DICE_SPECULAR
                 }));
             });
 
@@ -1293,35 +1275,36 @@
         const wallPhysMat = new CANNON.Material('wallMat');
         const glassPhysMat = new CANNON.Material('glassMat');
 
-        // Low bounce + tuned contact equation relaxation stops D4 vertices from popping or jittering
-        // Dice↔floor and dice↔dice friction are adjustable in the Settings panel; cannon-es reads a contact
+        const PHYSICS_STEP = 1 / 120;
+
+        /**
+         * Friction in this file is written as an ordinary friction coefficient μ (0 = ice, ~0.5 = dice on
+         * felt). cannon-es needs a much smaller number: each step it lets every contact point resist with an
+         * impulse of μ·m·g, i.e. a full second's worth of friction force, at every one of the four corners
+         * of a die lying flat. So the engine value is μ · step / 4. Without this, any μ above about 0.02 makes
+         * a die stop dead and tip over instead of sliding, and the friction sliders seem to do nothing.
+         */
+        const CONTACTS_PER_RESTING_FACE = 4;
+        const toEngineFriction = (mu) => mu * PHYSICS_STEP / CONTACTS_PER_RESTING_FACE;
+
+        function addDiceContact(otherMat, { friction, restitution }) {
+            const contact = new CANNON.ContactMaterial(dicePhysMat, otherMat, {
+                friction: toEngineFriction(friction),
+                restitution,
+                // Stiff contacts with some relaxation stop D4 vertices from popping or jittering
+                contactEquationStiffness: 1e7,
+                contactEquationRelaxation: 4
+            });
+            world.addContactMaterial(contact);
+            return contact;
+        }
+
+        // Floor and dice-on-dice friction are adjustable in the Settings panel; cannon-es reads a contact
         // material's friction every step, so changing it takes effect immediately.
-        const diceFloorContact = new CANNON.ContactMaterial(dicePhysMat, floorPhysMat, {
-            friction: 0.55,
-            restitution: 0.2,
-            contactEquationStiffness: 1e7,
-            contactEquationRelaxation: 4
-        });
-        world.addContactMaterial(diceFloorContact);
-        world.addContactMaterial(new CANNON.ContactMaterial(dicePhysMat, wallPhysMat, {
-            friction: 0.2,
-            restitution: 0.38,
-            contactEquationStiffness: 1e7,
-            contactEquationRelaxation: 4
-        }));
-        const diceDiceContact = new CANNON.ContactMaterial(dicePhysMat, dicePhysMat, {
-            friction: 0.25,
-            restitution: 0.32,
-            contactEquationStiffness: 1e7,
-            contactEquationRelaxation: 4
-        });
-        world.addContactMaterial(diceDiceContact);
-        world.addContactMaterial(new CANNON.ContactMaterial(dicePhysMat, glassPhysMat, {
-            friction: 0.12,
-            restitution: 0.25,
-            contactEquationStiffness: 1e7,
-            contactEquationRelaxation: 4
-        }));
+        const diceFloorContact = addDiceContact(floorPhysMat, { friction: 0.5, restitution: 0.2 });
+        const diceDiceContact = addDiceContact(dicePhysMat, { friction: 0.3, restitution: 0.32 });
+        addDiceContact(wallPhysMat, { friction: 0.25, restitution: 0.38 });
+        addDiceContact(glassPhysMat, { friction: 0.1, restitution: 0.25 });
 
         /**************************************************************
          * 5. BOUNDED 3D WOODEN BOX & INVISIBLE GLASS CEILING
@@ -1443,25 +1426,6 @@
             mesh.receiveShadow = true;
             scene.add(mesh);
 
-            // Red glowing aura sprite + point light for locked state
-            const glowSpriteMat = new THREE.SpriteMaterial({
-                map: redGlowTexture,
-                color: 0xff2222,
-                transparent: true,
-                opacity: 0.92,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false
-            });
-            const glowSprite = new THREE.Sprite(glowSpriteMat);
-            const glowDiam = cfg.radius * 3.1;
-            glowSprite.scale.set(glowDiam, glowDiam, 1);
-            glowSprite.visible = false;
-            mesh.add(glowSprite);
-
-            const redLight = new THREE.PointLight(0xff2a2a, 0, 5.5);
-            redLight.position.set(0, 0.4, 0);
-            mesh.add(redLight);
-
             const body = new CANNON.Body({
                 mass: cfg.mass,
                 material: dicePhysMat,
@@ -1514,14 +1478,10 @@
                 asset,
                 mesh,
                 body,
-                glowSprite,
-                redLight,
                 locked: false,
                 lockedPosition: new CANNON.Vec3(),
                 lockedQuaternion: new CANNON.Quaternion(),
-                value: 1,
-                cockedTime: 0,
-                rescues: 0
+                value: 1
             };
 
             mesh.userData.dieRef = dieObj;
@@ -1536,7 +1496,6 @@
             if (idx === -1) return;
 
             scene.remove(dieObj.mesh);
-            if (dieObj.glowSprite.material) dieObj.glowSprite.material.dispose();
             world.removeBody(dieObj.body);
             diceList.splice(idx, 1);
 
@@ -1565,7 +1524,6 @@
             while (diceList.length > 0) {
                 const d = diceList.pop();
                 scene.remove(d.mesh);
-                if (d.glowSprite.material) d.glowSprite.material.dispose();
                 world.removeBody(d.body);
             }
             const startOffsets = [
@@ -1595,8 +1553,6 @@
                 die.body.updateMassProperties();
 
                 die.mesh.material = die.asset.lockedMats;
-                die.glowSprite.visible = true;
-                die.redLight.intensity = 2.4;
             } else {
                 die.body.type = CANNON.Body.DYNAMIC;
                 die.body.mass = die.cfg.mass;
@@ -1605,8 +1561,6 @@
                 die.body.velocity.set(0, 3.5, 0);
 
                 die.mesh.material = die.asset.normalMats;
-                die.glowSprite.visible = false;
-                die.redLight.intensity = 0;
             }
 
             updateHUDReadout();
@@ -1624,8 +1578,6 @@
                     die.body.velocity.set(0, 4, 0);
 
                     die.mesh.material = die.asset.normalMats;
-                    die.glowSprite.visible = false;
-                    die.redLight.intensity = 0;
                     changed = true;
                 }
             });
@@ -1684,8 +1636,6 @@
 
             unlocked.forEach((die) => {
                 die.body.wakeUp();
-                die.cockedTime = 0;
-                die.rescues = 0;
 
                 const jitterX = (Math.random() - 0.5) * 14;
                 const jitterZ = (Math.random() - 0.5) * 14;
@@ -1860,7 +1810,6 @@
         // Normalized gravity vector components: nx, nz in [-1..1], ny in [-1..1] (-1 = floor, +1 = glass ceiling)
         let targetTilt = { nx: 0, ny: -1, nz: 0 };
         let smoothTilt = { nx: 0, ny: -1, nz: 0 };
-        let prevSmoothTilt = { nx: 0, ny: -1, nz: 0 };
 
         // Raw latest sensor reading so the user can "Zero / Calibrate" their comfortable holding angle
         let latestRawSensor = { nx: 0, ny: -1, nz: 0 };
@@ -2199,16 +2148,16 @@
         const SETTINGS_STORAGE_KEY = 'dice-box-settings';
         const SETTINGS = {
             floorFriction: {
-                defaultValue: 0.55,
+                defaultValue: 0.5,
                 slider: document.getElementById('floor-friction-slider'),
                 label: document.getElementById('floor-friction-value'),
-                apply: (v) => { diceFloorContact.friction = v; }
+                apply: (v) => { diceFloorContact.friction = toEngineFriction(v); }
             },
             diceFriction: {
-                defaultValue: 0.25,
+                defaultValue: 0.3,
                 slider: document.getElementById('dice-friction-slider'),
                 label: document.getElementById('dice-friction-value'),
-                apply: (v) => { diceDiceContact.friction = v; }
+                apply: (v) => { diceDiceContact.friction = toEngineFriction(v); }
             }
         };
 
@@ -2301,7 +2250,6 @@
             while (diceList.length > 0) {
                 const d = diceList.pop();
                 scene.remove(d.mesh);
-                if (d.glowSprite.material) d.glowSprite.material.dispose();
                 world.removeBody(d.body);
             }
             const types = ['D4', 'D6', 'D8', 'D12', 'D20'];
@@ -2422,41 +2370,6 @@
         let lastFrameTime = performance.now();
         let hudRefreshCounter = 0;
 
-        /**************************************************************
-         * SETTLING: keep dice from coming to rest on an edge or corner
-         **************************************************************/
-        // A die counts as flat when one face normal is within this angle of the gravity direction.
-        const FLAT_COS = Math.cos(THREE.MathUtils.degToRad(4));
-        // Resting tilted more than this for COCKED_RESCUE_DELAY seconds counts as cocked.
-        const COCKED_COS = Math.cos(THREE.MathUtils.degToRad(7));
-        const COCKED_RESCUE_DELAY = 0.8;
-        // Hops per die per roll, so a die wedged for good eventually stays put instead of hopping forever.
-        const MAX_RESCUES = 3;
-        // Angular acceleration (rad/s² per radian of tilt) that tips a slow, tilted die onto its nearest face.
-        const SETTLE_GAIN = 16;
-
-        const gravityDir = new THREE.Vector3(0, -1, 0);
-        const restNormal = new THREE.Vector3();
-        const settleAxis = new THREE.Vector3();
-
-        /**
-         * Finds the face that is closest to resting flat (its outward normal most aligned with gravity).
-         * Writes that face's world-space normal to `restNormal` and returns the cosine of its tilt.
-         */
-        function restingFaceAlignment(die) {
-            let bestDot = -Infinity;
-            const normals = die.asset.faceNormals;
-            for (let i = 0; i < normals.length; i++) {
-                tempVec.copy(normals[i]).applyQuaternion(die.body.quaternion);
-                const d = tempVec.dot(gravityDir);
-                if (d > bestDot) {
-                    bestDot = d;
-                    restNormal.copy(tempVec);
-                }
-            }
-            return bestDot;
-        }
-
         function animate(now = performance.now()) {
             requestAnimationFrame(animate);
 
@@ -2464,19 +2377,9 @@
             lastFrameTime = now;
 
             // Smoothly interpolate 3D gravity vector & update physics world
-            prevSmoothTilt.nx = smoothTilt.nx;
-            prevSmoothTilt.ny = smoothTilt.ny;
-            prevSmoothTilt.nz = smoothTilt.nz;
-
             smoothTilt.nx += (targetTilt.nx - smoothTilt.nx) * 0.22;
             smoothTilt.ny += (targetTilt.ny - smoothTilt.ny) * 0.22;
             smoothTilt.nz += (targetTilt.nz - smoothTilt.nz) * 0.22;
-
-            const gravityChangeRate = Math.hypot(
-                smoothTilt.nx - prevSmoothTilt.nx,
-                smoothTilt.ny - prevSmoothTilt.ny,
-                smoothTilt.nz - prevSmoothTilt.nz
-            );
 
             world.gravity.set(
                 smoothTilt.nx * BASE_GRAVITY * 0.9,
@@ -2499,20 +2402,7 @@
             gravityReadout.textContent = `GX:${smoothTilt.nx.toFixed(1)} GZ:${smoothTilt.nz.toFixed(1)} GY:${smoothTilt.ny.toFixed(1)}`;
 
             // High-frequency 120Hz fixed physics substeps for rock-solid polyhedral settling
-            world.step(1 / 120, dt, 10);
-
-            const gravityLen = world.gravity.length();
-            if (gravityLen > 1) {
-                gravityDir.set(world.gravity.x, world.gravity.y, world.gravity.z).divideScalar(gravityLen);
-            }
-            // Bodies touching something after the last substep (sleeping dice have no contacts)
-            const touchingBodies = new Set();
-            for (const c of world.contacts) {
-                touchingBodies.add(c.bi);
-                touchingBodies.add(c.bj);
-            }
-
-            const pulseScale = 1 + Math.sin(now * 0.008) * 0.08;
+            world.step(PHYSICS_STEP, dt, 10);
 
             for (let i = 0; i < diceList.length; i++) {
                 const die = diceList[i];
@@ -2525,83 +2415,7 @@
                     die.body.quaternion.copy(die.lockedQuaternion);
                     die.body.velocity.setZero();
                     die.body.angularVelocity.setZero();
-
-                    const baseDiam = die.cfg.radius * 3.1;
-                    die.glowSprite.scale.set(
-                        baseDiam * pulseScale,
-                        baseDiam * pulseScale,
-                        1
-                    );
                 } else {
-                    const body = die.body;
-                    const speedSq = body.velocity.lengthSquared();
-                    const angSpeedSq = body.angularVelocity.lengthSquared();
-                    const slow = speedSq < 1.2 && angSpeedSq < 4.0;
-                    const touching = touchingBodies.has(body);
-                    const restCos = restingFaceAlignment(die);
-
-                    // Tilting the phone is a fresh "roll" too (button/swipe rolls reset this in applyRollToUnlockedDice)
-                    if (gravityChangeRate > 0.02) die.rescues = 0;
-
-                    if (slow && touching && restCos > FLAT_COS) {
-                        // Already flat: extra damping so sharp D4/D8 vertices rest cleanly without micro-jitter.
-                        // Only applied once flat, so it can no longer freeze a die that is still tipping over.
-                        if (gravityChangeRate < 0.004) {
-                            body.angularVelocity.scale(0.82, body.angularVelocity);
-                            body.velocity.scale(0.88, body.velocity);
-                        }
-                    } else if (slow && touching && die.rescues < MAX_RESCUES) {
-                        // Slow but tilted: rotate the nearest face toward gravity so the die tips onto it
-                        // instead of balancing on an edge. Axis n × g turns n toward g.
-                        // Once the rescue hops are used up the die is wedged for good: stop pushing so it can sleep.
-                        const tilt = Math.acos(THREE.MathUtils.clamp(restCos, -1, 1));
-                        settleAxis.crossVectors(restNormal, gravityDir);
-                        if (settleAxis.lengthSq() > 1e-8) {
-                            settleAxis.normalize().multiplyScalar(SETTLE_GAIN * tilt * dt);
-                            body.angularVelocity.x += settleAxis.x;
-                            body.angularVelocity.y += settleAxis.y;
-                            body.angularVelocity.z += settleAxis.z;
-                        }
-                    }
-
-                    // Cocked-die rescue: still tilted after coming to rest (propped on a die or wall) → small hop
-                    if (slow && restCos < COCKED_COS) {
-                        die.cockedTime += dt;
-                    } else {
-                        die.cockedTime = 0;
-                    }
-                    if (die.cockedTime > COCKED_RESCUE_DELAY && die.rescues < MAX_RESCUES) {
-                        die.cockedTime = 0;
-                        die.rescues++;
-                        body.wakeUp();
-                        // Hop away from the nearest die (usually the one it is propped on), into open space
-                        let awayX = Math.random() - 0.5;
-                        let awayZ = Math.random() - 0.5;
-                        let nearestSq = Infinity;
-                        for (const other of diceList) {
-                            if (other === die) continue;
-                            const dx = body.position.x - other.body.position.x;
-                            const dz = body.position.z - other.body.position.z;
-                            const distSq = dx * dx + dz * dz;
-                            if (distSq < nearestSq) {
-                                nearestSq = distSq;
-                                awayX = dx;
-                                awayZ = dz;
-                            }
-                        }
-                        const awayLen = Math.hypot(awayX, awayZ) || 1;
-                        body.velocity.set(
-                            -gravityDir.x * 5 + (awayX / awayLen) * 3 + (Math.random() - 0.5) * 2,
-                            -gravityDir.y * 5,
-                            -gravityDir.z * 5 + (awayZ / awayLen) * 3 + (Math.random() - 0.5) * 2
-                        );
-                        body.angularVelocity.set(
-                            (Math.random() - 0.5) * 10,
-                            (Math.random() - 0.5) * 10,
-                            (Math.random() - 0.5) * 10
-                        );
-                    }
-
                     // Soft wall safety clamp without fighting floor/ceiling resting height
                     if (die.body.position.x < -maxX) { die.body.position.x = -maxX; if (die.body.velocity.x < 0) die.body.velocity.x *= -0.35; }
                     if (die.body.position.x > maxX)  { die.body.position.x = maxX;  if (die.body.velocity.x > 0) die.body.velocity.x *= -0.35; }
